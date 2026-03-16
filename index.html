@@ -1,0 +1,999 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Super Mario</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #000;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: 'Press Start 2P', monospace;
+    }
+    #hud {
+      display: flex;
+      gap: 40px;
+      color: #fff;
+      font-size: 14px;
+      margin-bottom: 8px;
+      text-shadow: 2px 2px #000;
+      letter-spacing: 1px;
+    }
+    #canvas {
+      display: block;
+      border: 4px solid #fff;
+      image-rendering: pixelated;
+    }
+    #message {
+      color: #fff;
+      font-size: 18px;
+      text-align: center;
+      margin-top: 12px;
+      min-height: 28px;
+      text-shadow: 2px 2px #000;
+    }
+    #controls {
+      color: #aaa;
+      font-size: 10px;
+      margin-top: 8px;
+      text-align: center;
+      line-height: 1.8;
+    }
+  </style>
+</head>
+<body>
+<div id="hud">
+  <span>MARIO</span>
+  <span id="score-display">SCORE: 0</span>
+  <span id="coins-display">COINS: 0</span>
+  <span id="lives-display">LIVES: 3</span>
+</div>
+<canvas id="canvas" width="832" height="480"></canvas>
+<div id="message"></div>
+<div id="controls">
+  Arrow Keys / WASD: Move &amp; Jump &nbsp;|&nbsp; Space: Jump &nbsp;|&nbsp; R: Restart
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width;
+const H = canvas.height;
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+const TILE = 32;
+const GRAVITY = 0.55;
+const JUMP_FORCE = -13;
+const SPEED = 3.5;
+
+// ─── Palette ──────────────────────────────────────────────────────────────────
+const C = {
+  sky: '#5c94fc',
+  ground: '#c84c0c',
+  groundTop: '#e8a060',
+  brick: '#c84c0c',
+  brickMortar: '#a83c08',
+  questionBlock: '#e8b820',
+  questionBorder: '#a87800',
+  pipe: '#00b800',
+  pipeDark: '#008000',
+  coin: '#f8d020',
+  coinDark: '#c8a000',
+  mario: '#e83000',
+  marioDark: '#801000',
+  marioSkin: '#f8c870',
+  marioShoe: '#602000',
+  marioOverall: '#003090',
+  cloud: '#fff',
+  cloudShadow: '#d8d8f8',
+  hill: '#00a800',
+  hillDark: '#008800',
+  goomba: '#c07800',
+  goombaDark: '#804000',
+  star: '#f8f858',
+};
+
+// ─── Game State ───────────────────────────────────────────────────────────────
+let state, score, coins, lives, camX, particles, gameTimer;
+
+// ─── Input ────────────────────────────────────────────────────────────────────
+const keys = {};
+document.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'KeyR') initGame();
+  if (['Space','ArrowUp','KeyW'].includes(e.code)) e.preventDefault();
+  if (state === 'start' || state === 'gameover' || state === 'win') {
+    if (['Enter','Space','KeyR'].includes(e.code)) initGame();
+  }
+});
+document.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ─── Level ────────────────────────────────────────────────────────────────────
+// Each tile: ' '=air, 'G'=ground, 'B'=brick, '?'=question, 'P'=pipe-bottom, 'T'=pipe-top, 'F'=flag
+const LEVEL_W = 210;  // tiles wide
+const LEVEL_H = 15;   // tiles tall
+
+function buildLevel() {
+  const grid = [];
+  for (let r = 0; r < LEVEL_H; r++) {
+    grid.push(new Array(LEVEL_W).fill(' '));
+  }
+
+  // Ground row
+  for (let c = 0; c < LEVEL_W - 5; c++) {
+    grid[LEVEL_H - 1][c] = 'G';
+    grid[LEVEL_H - 2][c] = 'G';
+  }
+
+  // Gap at col 30-33
+  for (let c = 30; c <= 33; c++) {
+    grid[LEVEL_H - 1][c] = ' ';
+    grid[LEVEL_H - 2][c] = ' ';
+  }
+
+  // Gap at col 60-63
+  for (let c = 60; c <= 63; c++) {
+    grid[LEVEL_H - 1][c] = ' ';
+    grid[LEVEL_H - 2][c] = ' ';
+  }
+
+  // Gap at col 100-104
+  for (let c = 100; c <= 104; c++) {
+    grid[LEVEL_H - 1][c] = ' ';
+    grid[LEVEL_H - 2][c] = ' ';
+  }
+
+  // Bricks & question blocks (row 8 = floating platforms)
+  const row8 = LEVEL_H - 7;
+  const row6 = LEVEL_H - 9;
+
+  // Section 1: question blocks
+  [14, 17, 20].forEach(c => { grid[row8][c] = '?'; });
+  grid[row8][22] = '?';
+
+  // Brick platforms
+  for (let c = 38; c <= 45; c++) grid[row8][c] = 'B';
+  grid[row8][42] = '?';
+
+  for (let c = 50; c <= 54; c++) grid[row8][c] = 'B';
+
+  // Higher platforms
+  for (let c = 67; c <= 73; c++) grid[row6][c] = 'B';
+  grid[row6][70] = '?';
+
+  for (let c = 78; c <= 84; c++) grid[row8][c] = 'B';
+
+  // Stairs going up (section 3)
+  for (let s = 0; s < 6; s++) {
+    for (let h = 0; h <= s; h++) {
+      grid[LEVEL_H - 2 - h][110 + s] = 'G';
+    }
+  }
+  for (let s = 5; s >= 0; s--) {
+    for (let h = 0; h <= s; h++) {
+      grid[LEVEL_H - 2 - h][120 + (5 - s)] = 'G';
+    }
+  }
+
+  // More platforms
+  for (let c = 130; c <= 138; c++) grid[row8][c] = 'B';
+  [132, 135, 138].forEach(c => { grid[row8][c] = '?'; });
+
+  for (let c = 143; c <= 150; c++) grid[row6][c] = 'B';
+  [145, 148].forEach(c => { grid[row6][c] = '?'; });
+
+  // Pipes
+  function addPipe(col, height) {
+    for (let h = 0; h < height; h++) {
+      grid[LEVEL_H - 2 - h][col] = (h === height - 1) ? 'T' : 'P';
+      grid[LEVEL_H - 2 - h][col + 1] = (h === height - 1) ? 'T' : 'P';
+    }
+  }
+  addPipe(8, 2);
+  addPipe(25, 3);
+  addPipe(47, 2);
+  addPipe(72, 2);
+  addPipe(91, 4);
+  addPipe(155, 2);
+  addPipe(165, 3);
+
+  // End stairs
+  for (let s = 0; s < 8; s++) {
+    for (let h = 0; h <= s; h++) {
+      grid[LEVEL_H - 2 - h][LEVEL_W - 14 + s] = 'G';
+    }
+  }
+
+  // Flag pole
+  for (let r = LEVEL_H - 12; r < LEVEL_H - 1; r++) {
+    grid[r][LEVEL_W - 6] = 'F';
+  }
+  // End castle tiles (ground)
+  for (let c = LEVEL_W - 5; c < LEVEL_W; c++) {
+    grid[LEVEL_H - 1][c] = 'G';
+    grid[LEVEL_H - 2][c] = 'G';
+    grid[LEVEL_H - 3][c] = 'G';
+  }
+
+  return grid;
+}
+
+// ─── Coins ────────────────────────────────────────────────────────────────────
+function buildCoins() {
+  const coinList = [];
+  // Row of coins in gaps area
+  const row = (LEVEL_H - 5) * TILE;
+  [15, 16, 18, 19, 21, 35, 36, 51, 52, 68, 69, 79, 80, 81, 131, 133, 144, 146, 149].forEach(c => {
+    coinList.push({ x: c * TILE + TILE / 2, y: row, collected: false, anim: 0 });
+  });
+  // Coins along ground
+  for (let c = 2; c < 8; c++) {
+    coinList.push({ x: c * TILE + TILE / 2, y: (LEVEL_H - 4) * TILE, collected: false, anim: 0 });
+  }
+  return coinList;
+}
+
+// ─── Enemies ──────────────────────────────────────────────────────────────────
+function buildEnemies() {
+  return [
+    { x: 12 * TILE, y: (LEVEL_H - 3) * TILE, vx: -1.2, vy: 0, alive: true, squished: false, squishTimer: 0 },
+    { x: 20 * TILE, y: (LEVEL_H - 3) * TILE, vx: -1.2, vy: 0, alive: true, squished: false, squishTimer: 0 },
+    { x: 38 * TILE, y: (LEVEL_H - 3) * TILE, vx: -1.2, vy: 0, alive: true, squished: false, squishTimer: 0 },
+    { x: 55 * TILE, y: (LEVEL_H - 3) * TILE, vx: -1.2, vy: 0, alive: true, squished: false, squishTimer: 0 },
+    { x: 68 * TILE, y: (LEVEL_H - 3) * TILE, vx: -1.5, vy: 0, alive: true, squished: false, squishTimer: 0 },
+    { x: 80 * TILE, y: (LEVEL_H - 3) * TILE, vx: -1.5, vy: 0, alive: true, squished: false, squishTimer: 0 },
+    { x: 95 * TILE, y: (LEVEL_H - 3) * TILE, vx: -1.5, vy: 0, alive: true, squished: false, squishTimer: 0 },
+    { x: 120 * TILE, y: (LEVEL_H - 3) * TILE, vx: -1.8, vy: 0, alive: true, squished: false, squishTimer: 0 },
+    { x: 135 * TILE, y: (LEVEL_H - 3) * TILE, vx: -1.8, vy: 0, alive: true, squished: false, squishTimer: 0 },
+    { x: 148 * TILE, y: (LEVEL_H - 3) * TILE, vx: -1.8, vy: 0, alive: true, squished: false, squishTimer: 0 },
+    { x: 160 * TILE, y: (LEVEL_H - 3) * TILE, vx: -2, vy: 0, alive: true, squished: false, squishTimer: 0 },
+    { x: 170 * TILE, y: (LEVEL_H - 3) * TILE, vx: -2, vy: 0, alive: true, squished: false, squishTimer: 0 },
+  ];
+}
+
+// ─── Player ───────────────────────────────────────────────────────────────────
+function createPlayer() {
+  return {
+    x: 2 * TILE, y: (LEVEL_H - 4) * TILE - TILE,
+    w: 28, h: 32,
+    vx: 0, vy: 0,
+    onGround: false,
+    facing: 1, // 1=right, -1=left
+    walkFrame: 0,
+    walkTimer: 0,
+    invincible: 0,
+    dead: false,
+    deadTimer: 0,
+  };
+}
+
+// ─── Init ─────────────────────────────────────────────────────────────────────
+let level, player, enemyList, coinList, flagCaptured, flagY;
+
+function initGame() {
+  score = 0;
+  coins = 0;
+  lives = 3;
+  camX = 0;
+  particles = [];
+  level = buildLevel();
+  player = createPlayer();
+  enemyList = buildEnemies();
+  coinList = buildCoins();
+  flagCaptured = false;
+  flagY = (LEVEL_H - 12) * TILE;
+  state = 'playing';
+  document.getElementById('message').textContent = '';
+  updateHUD();
+}
+
+// ─── Collision helpers ────────────────────────────────────────────────────────
+function tileAt(col, row) {
+  if (row < 0 || row >= LEVEL_H || col < 0 || col >= LEVEL_W) return ' ';
+  return level[row][col];
+}
+
+function isSolid(t) {
+  return t === 'G' || t === 'B' || t === '?' || t === 'P' || t === 'T';
+}
+
+function resolvePlayer(p) {
+  const margin = 2;
+
+  // Horizontal
+  p.x += p.vx;
+  const col0 = Math.floor((p.x + margin) / TILE);
+  const col1 = Math.floor((p.x + p.w - margin) / TILE);
+
+  for (let r = Math.floor(p.y / TILE); r <= Math.floor((p.y + p.h - 1) / TILE); r++) {
+    if (isSolid(tileAt(col0, r)) && p.vx < 0) {
+      p.x = (col0 + 1) * TILE - margin;
+      p.vx = 0;
+    }
+    if (isSolid(tileAt(col1, r)) && p.vx > 0) {
+      p.x = col1 * TILE - p.w + margin;
+      p.vx = 0;
+    }
+  }
+
+  // Vertical
+  p.vy += GRAVITY;
+  p.y += p.vy;
+  p.onGround = false;
+
+  const row0 = Math.floor(p.y / TILE);
+  const row1 = Math.floor((p.y + p.h) / TILE);
+
+  for (let c = Math.floor((p.x + margin) / TILE); c <= Math.floor((p.x + p.w - margin) / TILE); c++) {
+    // Head bump
+    if (isSolid(tileAt(c, row0)) && p.vy < 0) {
+      const t = tileAt(c, row0);
+      if (t === '?') hitQuestion(c, row0);
+      else if (t === 'B') hitBrick(c, row0);
+      p.y = (row0 + 1) * TILE;
+      p.vy = 0;
+    }
+    // Feet land
+    if (isSolid(tileAt(c, row1)) && p.vy > 0) {
+      p.y = row1 * TILE - p.h;
+      p.vy = 0;
+      p.onGround = true;
+    }
+  }
+}
+
+function hitQuestion(col, row) {
+  level[row][col] = 'B'; // spent block
+  spawnCoinParticle(col * TILE + TILE / 2, row * TILE);
+  coins++;
+  score += 100;
+  updateHUD();
+}
+
+function hitBrick(col, row) {
+  // Break brick
+  level[row][col] = ' ';
+  score += 50;
+  spawnBrickParticles(col * TILE + TILE / 2, row * TILE);
+  updateHUD();
+}
+
+// ─── Particles ────────────────────────────────────────────────────────────────
+function spawnCoinParticle(x, y) {
+  particles.push({ type: 'coin', x, y, vy: -8, life: 50 });
+}
+
+function spawnBrickParticles(x, y) {
+  for (let i = 0; i < 6; i++) {
+    particles.push({
+      type: 'brick',
+      x, y,
+      vx: (Math.random() - 0.5) * 6,
+      vy: -8 - Math.random() * 4,
+      life: 40,
+    });
+  }
+}
+
+function spawnScoreParticle(x, y, text) {
+  particles.push({ type: 'score', x, y, vy: -1.5, life: 50, text });
+}
+
+function spawnDeathParticles(x, y) {
+  for (let i = 0; i < 12; i++) {
+    const angle = (i / 12) * Math.PI * 2;
+    particles.push({
+      type: 'star',
+      x, y,
+      vx: Math.cos(angle) * 4,
+      vy: Math.sin(angle) * 4 - 2,
+      life: 50,
+    });
+  }
+}
+
+// ─── HUD ──────────────────────────────────────────────────────────────────────
+function updateHUD() {
+  document.getElementById('score-display').textContent = 'SCORE: ' + score;
+  document.getElementById('coins-display').textContent = 'COINS: ' + coins;
+  document.getElementById('lives-display').textContent = 'LIVES: ' + lives;
+}
+
+// ─── Update ───────────────────────────────────────────────────────────────────
+function update() {
+  if (state !== 'playing') return;
+
+  // Player input
+  const left = keys['ArrowLeft'] || keys['KeyA'];
+  const right = keys['ArrowRight'] || keys['KeyD'];
+  const jump = keys['ArrowUp'] || keys['KeyW'] || keys['Space'];
+
+  if (left) { player.vx -= 0.8; player.facing = -1; }
+  if (right) { player.vx += 0.8; player.facing = 1; }
+  if (!left && !right) { player.vx *= 0.75; }
+  player.vx = Math.max(-SPEED, Math.min(SPEED, player.vx));
+
+  if (jump && player.onGround) {
+    player.vy = JUMP_FORCE;
+    player.onGround = false;
+  }
+
+  // Walking animation
+  if (Math.abs(player.vx) > 0.3 && player.onGround) {
+    player.walkTimer++;
+    if (player.walkTimer > 6) { player.walkFrame = (player.walkFrame + 1) % 3; player.walkTimer = 0; }
+  } else {
+    player.walkFrame = 0;
+  }
+
+  // Invincibility
+  if (player.invincible > 0) player.invincible--;
+
+  // Dead
+  if (player.dead) {
+    player.vy += GRAVITY;
+    player.y += player.vy;
+    player.deadTimer++;
+    if (player.deadTimer > 120) {
+      lives--;
+      updateHUD();
+      if (lives <= 0) {
+        state = 'gameover';
+        document.getElementById('message').textContent = 'GAME OVER — Press R to restart';
+      } else {
+        player = createPlayer();
+        camX = 0;
+      }
+    }
+    return;
+  }
+
+  resolvePlayer(player);
+
+  // Camera
+  const targetCam = player.x - W / 3;
+  camX = Math.max(0, Math.min(LEVEL_W * TILE - W, targetCam));
+
+  // Fall into pit
+  if (player.y > LEVEL_H * TILE + 50) {
+    killPlayer();
+    return;
+  }
+
+  // Player left boundary
+  if (player.x < camX) { player.x = camX; player.vx = 0; }
+
+  // Enemy update
+  enemyList.forEach(e => {
+    if (!e.alive) return;
+    if (e.squished) {
+      e.squishTimer--;
+      if (e.squishTimer <= 0) e.alive = false;
+      return;
+    }
+
+    e.vy += GRAVITY;
+    e.x += e.vx;
+    e.y += e.vy;
+
+    // Ground collision for enemies
+    const ec = Math.floor((e.x + 16) / TILE);
+    const er = Math.floor((e.y + 32) / TILE);
+    if (isSolid(tileAt(ec, er))) {
+      e.y = er * TILE - 32;
+      e.vy = 0;
+    }
+    const eLc = Math.floor(e.x / TILE);
+    const eRc = Math.floor((e.x + 30) / TILE);
+    for (let r = Math.floor(e.y / TILE); r <= Math.floor((e.y + 32) / TILE); r++) {
+      if (isSolid(tileAt(eLc, r)) && e.vx < 0) { e.x = (eLc + 1) * TILE; e.vx *= -1; }
+      if (isSolid(tileAt(eRc, r)) && e.vx > 0) { e.x = eRc * TILE - 30; e.vx *= -1; }
+    }
+
+    // Pit detection
+    if (e.y > LEVEL_H * TILE) { e.alive = false; return; }
+
+    // Player-enemy collision
+    if (!player.dead && player.invincible === 0) {
+      const pw = player.w, ph = player.h;
+      const ew = 30, eh = 28;
+      if (
+        player.x < e.x + ew && player.x + pw > e.x &&
+        player.y < e.y + eh && player.y + ph > e.y
+      ) {
+        const playerBottom = player.y + ph;
+        const enemyTop = e.y;
+        // Stomp
+        if (player.vy > 0 && playerBottom - enemyTop < 16) {
+          e.squished = true;
+          e.squishTimer = 30;
+          player.vy = JUMP_FORCE * 0.5;
+          score += 200;
+          spawnScoreParticle(e.x + 15, e.y, '200');
+          updateHUD();
+        } else {
+          killPlayer();
+        }
+      }
+    }
+  });
+
+  // Coin pickup
+  coinList.forEach(c => {
+    if (c.collected) return;
+    c.anim = (c.anim + 0.1) % (Math.PI * 2);
+    const dx = player.x + player.w / 2 - c.x;
+    const dy = player.y + player.h / 2 - c.y;
+    if (Math.abs(dx) < TILE && Math.abs(dy) < TILE) {
+      c.collected = true;
+      coins++;
+      score += 100;
+      spawnScoreParticle(c.x, c.y, '100');
+      updateHUD();
+    }
+  });
+
+  // Flag
+  if (!flagCaptured) {
+    const flagCol = LEVEL_W - 6;
+    const fx = flagCol * TILE;
+    if (player.x + player.w > fx - 4 && player.x < fx + 8) {
+      flagCaptured = true;
+      score += 5000;
+      updateHUD();
+      setTimeout(() => {
+        state = 'win';
+        document.getElementById('message').textContent = 'YOU WIN! Score: ' + score + ' — Press R to play again';
+      }, 2000);
+    }
+  }
+
+  if (flagCaptured && flagY < (LEVEL_H - 2) * TILE) {
+    flagY += 3;
+  }
+
+  // Particles
+  particles = particles.filter(p => p.life > 0);
+  particles.forEach(p => {
+    p.life--;
+    p.y += p.vy || 0;
+    p.x += p.vx || 0;
+    if (p.type !== 'score') p.vy = (p.vy || 0) + 0.4;
+  });
+}
+
+function killPlayer() {
+  if (player.dead || player.invincible > 0) return;
+  player.dead = true;
+  player.vy = -12;
+  player.deadTimer = 0;
+  spawnDeathParticles(player.x + player.w / 2, player.y + player.h / 2);
+}
+
+// ─── Draw helpers ─────────────────────────────────────────────────────────────
+function drawPixelRect(x, y, w, h, color) {
+  ctx.fillStyle = color;
+  ctx.fillRect(Math.round(x), Math.round(y), w, h);
+}
+
+function drawBackground() {
+  // Sky
+  ctx.fillStyle = C.sky;
+  ctx.fillRect(0, 0, W, H);
+
+  // Clouds (parallax)
+  const cloudOffset = camX * 0.3;
+  [[80, 60], [220, 90], [380, 50], [550, 80], [700, 60], [900, 90], [1100, 70], [1300, 55], [1500, 85]].forEach(([cx, cy]) => {
+    const rx = ((cx - cloudOffset) % (W + 200) + W + 200) % (W + 200) - 100;
+    drawCloud(rx, cy);
+  });
+
+  // Hills
+  const hillOffset = camX * 0.5;
+  [[60, 380], [240, 360], [460, 390], [680, 370], [900, 380], [1100, 360], [1300, 385], [1500, 375]].forEach(([hx, hy]) => {
+    const rx = ((hx - hillOffset) % (W + 300) + W + 300) % (W + 300) - 150;
+    drawHill(rx, hy);
+  });
+}
+
+function drawCloud(x, y) {
+  ctx.fillStyle = C.cloud;
+  ctx.beginPath();
+  ctx.arc(x, y, 20, 0, Math.PI * 2);
+  ctx.arc(x + 22, y - 8, 26, 0, Math.PI * 2);
+  ctx.arc(x + 50, y, 20, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = C.cloudShadow;
+  ctx.fillRect(x - 8, y + 8, 66, 12);
+}
+
+function drawHill(x, y) {
+  ctx.fillStyle = C.hill;
+  ctx.beginPath();
+  ctx.arc(x, y, 55, Math.PI, 0);
+  ctx.fill();
+  ctx.fillStyle = C.hillDark;
+  ctx.beginPath();
+  ctx.arc(x, y, 35, Math.PI, 0);
+  ctx.fill();
+}
+
+function drawTile(t, px, py) {
+  switch (t) {
+    case 'G': drawGroundTile(px, py); break;
+    case 'B': drawBrickTile(px, py); break;
+    case '?': drawQuestionTile(px, py); break;
+    case 'P': drawPipeBody(px, py); break;
+    case 'T': drawPipeTop(px, py); break;
+    case 'F': drawFlagPole(px, py); break;
+  }
+}
+
+function drawGroundTile(x, y) {
+  drawPixelRect(x, y, TILE, TILE, C.ground);
+  drawPixelRect(x, y, TILE, 5, C.groundTop);
+  // Texture lines
+  ctx.fillStyle = C.marioDark;
+  ctx.fillRect(x + 4, y + 8, 24, 1);
+  ctx.fillRect(x + 4, y + 16, 24, 1);
+  ctx.fillRect(x + 4, y + 24, 24, 1);
+  ctx.fillRect(x + 8, y + 4, 1, 24);
+  ctx.fillRect(x + 16, y + 4, 1, 24);
+  ctx.fillRect(x + 24, y + 4, 1, 24);
+}
+
+function drawBrickTile(x, y) {
+  drawPixelRect(x, y, TILE, TILE, C.brick);
+  ctx.fillStyle = C.brickMortar;
+  // Mortar lines
+  ctx.fillRect(x, y + 10, TILE, 3);
+  ctx.fillRect(x, y + 22, TILE, 3);
+  ctx.fillRect(x + 4, y, 3, 10);
+  ctx.fillRect(x + 20, y, 3, 10);
+  ctx.fillRect(x, y + 13, 3, 9);
+  ctx.fillRect(x + 12, y + 13, 3, 9);
+  ctx.fillRect(x + 25, y + 13, 3, 9);
+  ctx.fillRect(x + 4, y + 25, 3, 7);
+  ctx.fillRect(x + 20, y + 25, 3, 7);
+}
+
+function drawQuestionTile(x, y) {
+  const pulse = Math.sin(Date.now() / 200) * 2;
+  drawPixelRect(x, y, TILE, TILE, C.questionBlock);
+  // Border
+  ctx.strokeStyle = C.questionBorder;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(x + 2, y + 2, TILE - 4, TILE - 4);
+  // ? symbol
+  ctx.fillStyle = '#fff';
+  ctx.font = `bold ${14 + pulse}px monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('?', x + TILE / 2, y + TILE / 2);
+}
+
+function drawPipeBody(x, y) {
+  drawPixelRect(x, y, TILE * 2, TILE, C.pipe);
+  drawPixelRect(x + 4, y, 6, TILE, C.pipeDark);
+  drawPixelRect(x + TILE * 2 - 8, y, 4, TILE, C.pipeDark);
+}
+
+function drawPipeTop(x, y) {
+  drawPixelRect(x - 4, y, TILE * 2 + 8, TILE, C.pipe);
+  drawPixelRect(x - 4, y, 6, TILE, C.pipeDark);
+  drawPixelRect(x + TILE * 2 + 2, y, 4, TILE, C.pipeDark);
+}
+
+function drawFlagPole(x, y) {
+  drawPixelRect(x + TILE / 2 - 2, y, 4, TILE, '#888');
+}
+
+// ─── Draw Mario (pixel art style) ────────────────────────────────────────────
+function drawMario(x, y, facing, frame, dead, invincible) {
+  if (dead) {
+    ctx.save();
+    ctx.translate(Math.round(x + 14), Math.round(y + 16));
+    ctx.rotate(Math.PI);
+    drawMarioSprite(0, 0, facing, 0);
+    ctx.restore();
+    return;
+  }
+  if (invincible > 0 && Math.floor(invincible / 3) % 2 === 0) return;
+  ctx.save();
+  ctx.translate(Math.round(x), Math.round(y));
+  drawMarioSprite(0, 0, facing, frame);
+  ctx.restore();
+}
+
+function drawMarioSprite(ox, oy, facing, frame) {
+  ctx.save();
+  if (facing === -1) {
+    ctx.translate(ox + 28, oy);
+    ctx.scale(-1, 1);
+    ox = 0; oy = 0;
+  }
+
+  // Hat
+  drawPixelRect(ox + 4, oy, 20, 4, C.mario);
+  drawPixelRect(ox + 2, oy + 4, 24, 4, C.mario);
+
+  // Face
+  drawPixelRect(ox + 4, oy + 8, 16, 8, C.marioSkin);
+  // Eyes
+  drawPixelRect(ox + 8, oy + 10, 3, 3, '#000');
+  drawPixelRect(ox + 14, oy + 10, 3, 3, '#000');
+  // Mustache
+  drawPixelRect(ox + 6, oy + 14, 16, 2, '#6b3000');
+
+  // Body / Overalls
+  drawPixelRect(ox + 2, oy + 16, 24, 10, C.marioOverall);
+  // Buttons
+  drawPixelRect(ox + 8, oy + 18, 2, 2, '#ffd700');
+  drawPixelRect(ox + 18, oy + 18, 2, 2, '#ffd700');
+
+  // Arms
+  drawPixelRect(ox, oy + 16, 4, 8, C.marioSkin);
+  drawPixelRect(ox + 24, oy + 16, 4, 8, C.marioSkin);
+
+  // Legs (animated)
+  if (frame === 0) {
+    drawPixelRect(ox + 2, oy + 26, 10, 6, C.mario);
+    drawPixelRect(ox + 16, oy + 26, 10, 6, C.mario);
+    drawPixelRect(ox + 2, oy + 26, 10, 10, C.marioShoe);
+    drawPixelRect(ox + 16, oy + 26, 10, 10, C.marioShoe);
+  } else if (frame === 1) {
+    drawPixelRect(ox + 2, oy + 24, 10, 8, C.mario);
+    drawPixelRect(ox + 16, oy + 26, 10, 6, C.mario);
+    drawPixelRect(ox, oy + 28, 12, 8, C.marioShoe);
+    drawPixelRect(ox + 16, oy + 26, 10, 10, C.marioShoe);
+  } else {
+    drawPixelRect(ox + 2, oy + 26, 10, 6, C.mario);
+    drawPixelRect(ox + 16, oy + 24, 10, 8, C.mario);
+    drawPixelRect(ox + 2, oy + 26, 10, 10, C.marioShoe);
+    drawPixelRect(ox + 18, oy + 28, 12, 8, C.marioShoe);
+  }
+
+  ctx.restore();
+}
+
+// ─── Draw Goomba ─────────────────────────────────────────────────────────────
+function drawGoomba(x, y, squished, frame) {
+  ctx.save();
+  ctx.translate(Math.round(x), Math.round(y));
+  if (squished) {
+    // Flat goomba
+    drawPixelRect(0, 20, 30, 10, C.goomba);
+    drawPixelRect(0, 24, 30, 6, C.goombaDark);
+    // Eyes
+    drawPixelRect(4, 20, 5, 4, '#fff');
+    drawPixelRect(20, 20, 5, 4, '#fff');
+    drawPixelRect(5, 21, 3, 2, '#000');
+    drawPixelRect(21, 21, 3, 2, '#000');
+  } else {
+    // Body
+    drawPixelRect(2, 8, 26, 20, C.goomba);
+    // Head
+    drawPixelRect(0, 2, 30, 14, C.goombaDark);
+    // Eyes
+    drawPixelRect(4, 4, 8, 7, '#fff');
+    drawPixelRect(18, 4, 8, 7, '#fff');
+    drawPixelRect(6, 5, 4, 4, '#000');
+    drawPixelRect(20, 5, 4, 4, '#000');
+    // Eyebrows (angry)
+    drawPixelRect(3, 3, 10, 2, '#000');
+    drawPixelRect(17, 3, 10, 2, '#000');
+    // Fangs
+    drawPixelRect(6, 14, 4, 3, '#fff');
+    drawPixelRect(20, 14, 4, 3, '#fff');
+    // Feet (animated walk)
+    if (frame === 0) {
+      drawPixelRect(0, 26, 10, 6, C.goombaDark);
+      drawPixelRect(18, 26, 12, 6, C.goombaDark);
+    } else {
+      drawPixelRect(2, 26, 10, 6, C.goombaDark);
+      drawPixelRect(18, 24, 12, 6, C.goombaDark);
+    }
+  }
+  ctx.restore();
+}
+
+// ─── Draw Coin ────────────────────────────────────────────────────────────────
+function drawCoin(x, y, anim) {
+  const scaleX = Math.abs(Math.cos(anim));
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scaleX, 1);
+  ctx.fillStyle = C.coin;
+  ctx.beginPath();
+  ctx.arc(0, 0, 10, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = C.coinDark;
+  ctx.beginPath();
+  ctx.arc(0, 0, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = C.coin;
+  ctx.beginPath();
+  ctx.arc(0, 0, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// ─── Draw Flag ────────────────────────────────────────────────────────────────
+function drawFlag(px, py) {
+  // Pole
+  ctx.fillStyle = '#888';
+  ctx.fillRect(px - 2, py, 4, (LEVEL_H - 2) * TILE - py);
+  // Ball on top
+  ctx.fillStyle = '#FFD700';
+  ctx.beginPath();
+  ctx.arc(px, py, 6, 0, Math.PI * 2);
+  ctx.fill();
+  // Flag cloth
+  ctx.fillStyle = '#e80000';
+  ctx.beginPath();
+  ctx.moveTo(px, flagY);
+  ctx.lineTo(px + 36, flagY + 16);
+  ctx.lineTo(px, flagY + 32);
+  ctx.fill();
+}
+
+// ─── Draw Particles ───────────────────────────────────────────────────────────
+function drawParticles() {
+  particles.forEach(p => {
+    const alpha = Math.max(0, p.life / 50);
+    ctx.globalAlpha = alpha;
+    if (p.type === 'coin') {
+      drawCoin(p.x - camX, p.y, 0);
+    } else if (p.type === 'brick') {
+      ctx.fillStyle = C.brick;
+      ctx.fillRect(p.x - camX - 6, p.y - 6, 12, 12);
+    } else if (p.type === 'score') {
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 14px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(p.text, p.x - camX, p.y);
+    } else if (p.type === 'star') {
+      ctx.fillStyle = C.star;
+      ctx.beginPath();
+      ctx.arc(p.x - camX, p.y, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  });
+}
+
+// ─── Draw Castle ──────────────────────────────────────────────────────────────
+function drawCastle(px) {
+  const x = px;
+  const baseY = (LEVEL_H - 4) * TILE;
+  // Castle body
+  ctx.fillStyle = '#aaa';
+  ctx.fillRect(x, baseY - 80, 96, 80);
+  // Battlements
+  for (let i = 0; i < 5; i++) {
+    if (i % 2 === 0) ctx.fillRect(x + i * 20, baseY - 100, 16, 20);
+  }
+  // Door
+  ctx.fillStyle = '#333';
+  ctx.fillRect(x + 30, baseY - 40, 36, 40);
+  ctx.beginPath();
+  ctx.arc(x + 48, baseY - 40, 18, Math.PI, 0);
+  ctx.fill();
+  // Windows
+  ctx.fillStyle = '#555';
+  ctx.fillRect(x + 8, baseY - 70, 20, 20);
+  ctx.fillRect(x + 68, baseY - 70, 20, 20);
+}
+
+// ─── Render ───────────────────────────────────────────────────────────────────
+function render() {
+  ctx.clearRect(0, 0, W, H);
+  drawBackground();
+
+  // Draw tiles
+  const startCol = Math.floor(camX / TILE);
+  const endCol = Math.min(LEVEL_W - 1, startCol + Math.ceil(W / TILE) + 2);
+
+  for (let c = startCol; c <= endCol; c++) {
+    for (let r = 0; r < LEVEL_H; r++) {
+      const t = level[r][c];
+      if (t === ' ') continue;
+      const px = c * TILE - camX;
+      const py = r * TILE;
+      if (t === 'P' && r > 0 && level[r - 1][c] === 'T') {
+        // Skip body behind top, drawn by top
+      } else if (t === 'P') {
+        drawTile(t, px, py);
+      } else {
+        drawTile(t, px, py);
+      }
+    }
+  }
+
+  // Flag
+  const flagCol = LEVEL_W - 6;
+  const flagPx = flagCol * TILE - camX;
+  if (flagPx > -50 && flagPx < W + 50) {
+    drawFlag(flagPx + 2, (LEVEL_H - 12) * TILE);
+  }
+
+  // Castle
+  const castlePx = (LEVEL_W - 5) * TILE - camX;
+  if (castlePx < W + 100) drawCastle(castlePx);
+
+  // Coins
+  coinList.forEach(c => {
+    if (c.collected) return;
+    const cx = c.x - camX;
+    if (cx < -20 || cx > W + 20) return;
+    drawCoin(cx, c.y, c.anim);
+  });
+
+  // Enemies
+  const walkFrame = Math.floor(Date.now() / 200) % 2;
+  enemyList.forEach(e => {
+    if (!e.alive) return;
+    const ex = e.x - camX;
+    if (ex < -50 || ex > W + 50) return;
+    drawGoomba(ex, e.y, e.squished, walkFrame);
+  });
+
+  // Mario
+  if (!player.dead || player.deadTimer < 90) {
+    drawMario(
+      player.x - camX,
+      player.y,
+      player.facing,
+      player.walkFrame,
+      player.dead,
+      player.invincible
+    );
+  }
+
+  // Particles
+  drawParticles();
+
+  // Start screen overlay
+  if (state === 'start') {
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 36px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('SUPER MARIO', W / 2, H / 2 - 40);
+    ctx.font = '18px monospace';
+    ctx.fillText('Press ENTER or SPACE to start', W / 2, H / 2 + 10);
+    ctx.font = '13px monospace';
+    ctx.fillStyle = '#ddd';
+    ctx.fillText('Arrow Keys / WASD to move  |  Space / W / Up to jump', W / 2, H / 2 + 50);
+  }
+}
+
+// ─── Game Loop ────────────────────────────────────────────────────────────────
+let lastTime = 0;
+function loop(ts) {
+  const dt = ts - lastTime;
+  lastTime = ts;
+  if (dt < 100) { // skip big jumps (tab was inactive)
+    update();
+    render();
+  } else {
+    render();
+  }
+  requestAnimationFrame(loop);
+}
+
+// ─── Start ────────────────────────────────────────────────────────────────────
+initGame();
+state = 'start';
+document.getElementById('message').textContent = '';
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
